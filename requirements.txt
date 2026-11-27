@@ -1,0 +1,7 @@
+PySide6-Essentials>=6.8
+Pillow>=11.0
+pillow-heif>=0.20
+pypdf>=5.0
+pypdfium2>=4.30
+imageio-ffmpeg>=0.5
+pyinstaller>=6.11

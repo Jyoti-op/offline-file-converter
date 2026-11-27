@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration for Offline File Converter.
+  Paste this into SignPath: Project -> Artifact configurations -> New (set as default).
+
+  The GitHub workflow uploads ONLY OfflineFileConverter.exe (zipped by actions/upload-artifact),
+  so exactly one file is signed: the program built from this repository. Third-party files
+  (FFmpeg, Qt, Python, LibreOffice ...) are never signed with this project's certificate.
+
+  product-name pins the file metadata, as the SignPath Foundation terms require.
+  Check the attribute names against https://docs.signpath.io/artifact-configuration/reference
+  when you set it up.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="OfflineFileConverter.exe" product-name="Offline File Converter">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

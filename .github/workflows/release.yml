@@ -1,0 +1,119 @@
+# Builds the Full Windows app from source, signs OfflineFileConverter.exe with SignPath
+# (once configured), and publishes it as a GitHub Release.
+#
+# Trigger: push a tag like v1.1.0   (git tag v1.1.0 && git push origin v1.1.0)
+#          or run it by hand from the Actions tab (builds + uploads, no release).
+#
+# Signing turns on automatically when these are set in
+# Settings -> Secrets and variables -> Actions:
+#   secret   SIGNPATH_API_TOKEN
+#   variable SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG
+# Until then the release is published unsigned (SignPath requires a public release
+# before you can apply anyway).
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # create the GitHub Release
+  actions: read     # SignPath reads the uploaded artifact
+
+env:
+  LIBREOFFICE_VERSION: "26.2.7"
+
+jobs:
+  build-sign-release:
+    runs-on: windows-latest   # SignPath OSS requires GitHub-hosted runners
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Fetch LibreOffice (official, signature-checked)
+        run: ./scripts/fetch_libreoffice.ps1 -Version $env:LIBREOFFICE_VERSION -OutDir "$env:RUNNER_TEMP\lo"
+
+      - name: Test every conversion
+        env:
+          OFC_SOFFICE: ${{ runner.temp }}\lo\LibreOffice\program\soffice.exe
+        run: python tests/smoke_test.py "$env:RUNNER_TEMP\smoke"
+
+      - name: Build app folder (Full)
+        run: ./build.ps1 -OutDir "$env:RUNNER_TEMP\dist" -LibreOffice "$env:RUNNER_TEMP\lo\LibreOffice" -SkipZip
+
+      # Only our own program is signed. Bundled third-party files keep their own signatures.
+      - name: Upload unsigned exe
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exe
+          path: ${{ runner.temp }}/dist/OfflineFileConverter/OfflineFileConverter.exe
+          if-no-files-found: error
+
+      - name: Sign with SignPath (waits for manual approval)
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 14400   # 4 h to approve the request
+          output-artifact-directory: ${{ runner.temp }}/signed
+
+      - name: Put signed exe into the app
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        run: |
+          $signed = "$env:RUNNER_TEMP\signed\OfflineFileConverter.exe"
+          $sig = Get-AuthenticodeSignature $signed
+          if ($sig.Status -ne "Valid") { throw "Signed exe has no valid signature: $($sig.Status)" }
+          Write-Host "Signed by: $($sig.SignerCertificate.Subject)"
+          Copy-Item $signed "$env:RUNNER_TEMP\dist\OfflineFileConverter\OfflineFileConverter.exe" -Force
+
+      - name: Self-test the packaged app
+        run: |
+          $exe = "$env:RUNNER_TEMP\dist\OfflineFileConverter\OfflineFileConverter.exe"
+          $report = "$env:RUNNER_TEMP\selftest.txt"
+          $p = Start-Process $exe -ArgumentList "--selftest", $report -Wait -PassThru
+          Get-Content $report
+          if ($p.ExitCode -ne 0) { throw "Self-test failed" }
+
+      - name: Zip
+        run: ./build.ps1 -OutDir "$env:RUNNER_TEMP\dist" -ZipOnly -Flavor full
+
+      - name: Upload zip (workflow artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfflineFileConverter-windows-x64-full
+          path: ${{ runner.temp }}/dist/*.zip
+          compression-level: 0
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $signedNote = if ("${{ vars.SIGNPATH_ORGANIZATION_ID }}") { "Signed: yes (SignPath Foundation)." } else { "Signed: not yet (unsigned build)." }
+          $notes = @"
+          Offline File Converter $env:GITHUB_REF_NAME — Windows 64-bit, Full build (includes LibreOffice).
+
+          Download the .zip, unzip it, open the OfflineFileConverter folder and run OfflineFileConverter.exe.
+          Everything runs on your computer; nothing is uploaded. $signedNote
+
+          Code signing policy: see CODE_SIGNING.md
+          "@
+          gh release create $env:GITHUB_REF_NAME (Get-ChildItem "$env:RUNNER_TEMP\dist\*.zip").FullName --title "Offline File Converter $env:GITHUB_REF_NAME" --notes $notes
